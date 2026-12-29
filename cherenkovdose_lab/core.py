@@ -142,3 +142,109 @@ def two_region_deficit(air_fraction):
     contrast matters.  Returns the un-normalised light deficit f and
     whether it alone exceeds the 3% gamma dose criterion."""
     return air_fraction, air_fraction > GAMMA_DOSE_PCT
+
+
+# --- v0.2 additions -----------------------------------------------------
+# All still toy scenarios around the same abstract numbers; each states
+# the extra assumption it needs.
+
+from statistics import NormalDist as _NormalDist
+
+_NORM = _NormalDist()
+ELECTRON_REST_KEV = 510.999  # general physics constant, not from abstract
+
+
+def implied_sigma_pct(passing, criterion_pct=3.0):
+    """Binormal toy: if the signed dose difference were normal with SD
+    sigma (percent) and gamma passed exactly when |diff| <= criterion
+    (no 3 mm spatial rescue), the observed pass rate implies
+    sigma = criterion / z_{(1+pass)/2}."""
+    z = _NORM.inv_cdf((1.0 + float(passing)) / 2.0)
+    return criterion_pct / z
+
+
+def pass_at_criterion(sigma_pct, criterion_pct):
+    """Binormal toy pass rate at another dose criterion (same sigma)."""
+    return 2.0 * _NORM.cdf(criterion_pct / sigma_pct) - 1.0
+
+
+def criterion_for_pass(sigma_pct, target):
+    """Binormal toy dose criterion (percent) needed for `target` pass."""
+    return sigma_pct * _NORM.inv_cdf((1.0 + target) / 2.0)
+
+
+def mixture_weight_bounds(full_x100, a_x100, b_x100):
+    """Exact range of the toy mixture weight when all three printed
+    percentages are rounded to two decimals (corner evaluation)."""
+    corners = []
+    for f in rounding_interval(full_x100):
+        for a in rounding_interval(a_x100):
+            for b in rounding_interval(b_x100):
+                corners.append((f - b) / (a - b))
+    return min(corners), max(corners)
+
+
+def ptv_body_like_weight():
+    """Toy: PTV pass as a mixture of body-like (96.36%) and lung-like
+    (32.14%) voxels -> body-like weight 413/3211 ~ 12.86%."""
+    return mixture_weight(LUNG_PTV, LUNG_BODY_EXCL, LUNG_REGION)
+
+
+def required_noise_correlation(exceedance, criterion_pct=3.0):
+    """Dose and photon noise come from the same particle histories, so
+    they need not be independent.  With median RSEs s1, s2 (percent)
+    and correlation rho, sigma_diff^2 = s1^2 + s2^2 - 2*rho*s1*s2.
+    Returns the rho needed for the normal-toy P(|diff| > criterion)
+    to be at most `exceedance` (negative means independence suffices)."""
+    s1 = float(RSE_DOSE) * 100.0
+    s2 = float(RSE_PHOTON) * 100.0
+    z = _NORM.inv_cdf(1.0 - exceedance / 2.0)
+    sigma_max = criterion_pct / z
+    return (s1 * s1 + s2 * s2 - sigma_max ** 2) / (2.0 * s1 * s2)
+
+
+def poisson_lambda_from_zero(p_zero):
+    """If photon counts were unweighted Poisson, a zero fraction p0
+    implies mean count lambda = -ln(p0)."""
+    return -math.log(float(p_zero))
+
+
+def structural_zero_bounds(p_zero, lambda_min):
+    """Two-component toy: fraction f of voxels is structural (air,
+    never any photon), the rest Poisson with mean >= lambda_min.
+    p0 = f + (1-f)*exp(-lambda)  ->  f in [p0 - exp(-lambda_min)
+    adjusted, p0]; returns (f_lo, f_hi) with f_hi = p0 exactly."""
+    p0 = float(p_zero)
+    e = math.exp(-lambda_min)
+    f_lo = (p0 - e) / (1.0 - e) if e < p0 else 0.0
+    return max(f_lo, 0.0), p0
+
+
+def sims_needed(rse, target, n_sims=N_SIMS):
+    """Simulations needed for the mean-of-n RSE to reach `target`
+    (RSE scales as 1/sqrt(n)); returns the exact real number."""
+    return n_sims * (float(rse) / float(target)) ** 2
+
+
+def cherenkov_threshold_kev(refractive_index):
+    """Electron kinetic-energy threshold for Cherenkov emission:
+    beta > 1/n.  General physics, not from the abstract: water
+    (n=1.33) ~264 keV; air (n=1.000293) ~20.6 MeV, above the electron
+    energies a 6/10 MV beam produces, so air voxels are truly dark."""
+    beta = 1.0 / refractive_index
+    gamma = 1.0 / math.sqrt(1.0 - beta * beta)
+    return (gamma - 1.0) * ELECTRON_REST_KEV
+
+
+def frank_tamm_factor(beta, refractive_index):
+    """Frank-Tamm yield factor (1 - 1/(beta^2 n^2)); <= 0 means no
+    emission.  At beta=1: water 0.4347, tissue n=1.40 -> 0.4898,
+    air 0.0006 (and unreachable beta anyway)."""
+    return 1.0 - 1.0 / (beta * beta * refractive_index ** 2)
+
+
+def threshold_shell_pass(passing, alpha, shell_pass):
+    """Toy threshold sensitivity: lowering the 10% dose threshold adds
+    a shell of voxels alpha times the current count, passing at rate
+    shell_pass; returns the new overall pass rate (exact Fraction)."""
+    return (passing + alpha * shell_pass) / (1 + alpha)

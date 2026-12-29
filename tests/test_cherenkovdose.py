@@ -10,6 +10,11 @@ from cherenkovdose_lab.core import (
     effective_counts, single_sim_rse, noise_exceedance,
     smallest_denominator, wilson, sample_size_two_proportions,
     spatial_rescue_pct, two_region_deficit,
+    implied_sigma_pct, pass_at_criterion, criterion_for_pass,
+    mixture_weight_bounds, ptv_body_like_weight,
+    required_noise_correlation, poisson_lambda_from_zero,
+    structural_zero_bounds, sims_needed, cherenkov_threshold_kev,
+    frank_tamm_factor, threshold_shell_pass,
 )
 
 
@@ -149,6 +154,103 @@ class TestGammaGeometry(unittest.TestCase):
     def test_two_region(self):
         self.assertEqual(two_region_deficit(F(1, 50)), (F(1, 50), False))
         self.assertEqual(two_region_deficit(F(1, 2)), (F(1, 2), True))
+
+
+
+class TestV02(unittest.TestCase):
+    def test_implied_sigma(self):
+        self.assertAlmostEqual(implied_sigma_pct(PROSTATE_DOSE_CHER),
+                               0.933, delta=0.005)
+        self.assertAlmostEqual(implied_sigma_pct(LUNG_DOSE_CHER),
+                               3.314, delta=0.005)
+        self.assertAlmostEqual(implied_sigma_pct(LUNG_REGION),
+                               7.240, delta=0.01)
+        self.assertAlmostEqual(implied_sigma_pct(LUNG_PTV),
+                               5.659, delta=0.01)
+        # Round trip: sigma back to the printed pass rate at 3%.
+        for p in (PROSTATE_DOSE_CHER, LUNG_DOSE_CHER, LUNG_REGION):
+            self.assertAlmostEqual(
+                pass_at_criterion(implied_sigma_pct(p), 3.0),
+                float(p), places=9)
+
+    def test_criterion_for_95(self):
+        # Lung region would need a ~14.2% dose criterion for 95% pass
+        # in the binormal toy; prostate dose-Cherenkov only ~1.83%.
+        self.assertAlmostEqual(
+            criterion_for_pass(implied_sigma_pct(LUNG_REGION), 0.95),
+            14.19, delta=0.05)
+        self.assertAlmostEqual(
+            criterion_for_pass(implied_sigma_pct(PROSTATE_DOSE_CHER), 0.95),
+            1.83, delta=0.02)
+        self.assertAlmostEqual(
+            pass_at_criterion(implied_sigma_pct(LUNG_DOSE_CHER), 2.0),
+            0.4539, delta=0.001)
+
+    def test_mixture_bounds_and_ptv(self):
+        lo, hi = mixture_weight_bounds(6347, 9636, 3214)
+        self.assertAlmostEqual(float(lo), 0.48770, delta=0.0001)
+        self.assertAlmostEqual(float(hi), 0.48801, delta=0.0001)
+        self.assertEqual(ptv_body_like_weight(), F(413, 3211))
+        lo, hi = mixture_weight_bounds(4040, 9636, 3214)
+        self.assertLess(float(lo), 413 / 3211)
+        self.assertGreater(float(hi), 413 / 3211)
+
+    def test_required_correlation(self):
+        self.assertAlmostEqual(required_noise_correlation(0.10),
+                               0.4256, delta=0.002)
+        self.assertAlmostEqual(required_noise_correlation(0.05),
+                               0.5973, delta=0.002)
+        self.assertAlmostEqual(required_noise_correlation(0.01),
+                               0.7695, delta=0.002)
+        # Independence (rho=0) gives exceedance ~21.15% > 10%.
+        self.assertGreater(required_noise_correlation(0.10), 0.0)
+
+    def test_poisson_zero_vs_rse(self):
+        self.assertAlmostEqual(poisson_lambda_from_zero(NO_PHOTON_LUNG),
+                               math.log(2), places=12)
+        self.assertAlmostEqual(poisson_lambda_from_zero(NO_PHOTON_PTV),
+                               1.4271, delta=0.001)
+        # RSE-implied effective counts dwarf the Poisson-zero lambda:
+        # zero voxels must be structural, not statistical.
+        self.assertGreater(effective_counts(RSE_PHOTON)
+                           / poisson_lambda_from_zero(NO_PHOTON_PTV), 2000)
+        lo, hi = structural_zero_bounds(NO_PHOTON_PTV, 20)
+        self.assertAlmostEqual(lo, 0.24, delta=1e-8)
+        self.assertEqual(hi, 0.24)
+        lo, _ = structural_zero_bounds(NO_PHOTON_LUNG, 7)
+        self.assertGreater(lo, 0.499)
+
+    def test_sims_needed(self):
+        self.assertAlmostEqual(sims_needed(RSE_PHOTON, F(1, 100)),
+                               16.02, delta=0.01)
+        self.assertAlmostEqual(sims_needed(RSE_DOSE, F(1, 100)),
+                               12.8, delta=0.01)
+        self.assertAlmostEqual(sims_needed(RSE_PHOTON, F(1, 200)),
+                               64.08, delta=0.02)
+
+    def test_cherenkov_threshold_physics(self):
+        self.assertAlmostEqual(cherenkov_threshold_kev(1.33),
+                               264.1, delta=0.5)
+        self.assertAlmostEqual(cherenkov_threshold_kev(1.40),
+                               219.2, delta=0.5)
+        # Air threshold ~20.6 MeV: above 6/10 MV electron energies.
+        self.assertGreater(cherenkov_threshold_kev(1.000293), 20000)
+        self.assertAlmostEqual(frank_tamm_factor(1.0, 1.33),
+                               0.4347, delta=0.0005)
+        self.assertAlmostEqual(frank_tamm_factor(1.0, 1.40),
+                               0.4898, delta=0.0005)
+        self.assertLess(frank_tamm_factor(0.75, 1.33), 0.0)
+
+    def test_threshold_shell(self):
+        # Adding an equal-size shell passing at the lung-region rate
+        # drags 63.47% down to ~47.81% (exact Fraction toy).
+        got = threshold_shell_pass(LUNG_DOSE_CHER, F(1), LUNG_REGION)
+        self.assertEqual(got, (LUNG_DOSE_CHER + LUNG_REGION) / 2)
+        self.assertAlmostEqual(float(got), 0.4781, delta=0.0005)
+        # A shell passing at the current rate changes nothing.
+        self.assertEqual(
+            threshold_shell_pass(LUNG_DOSE_CHER, F(1, 2), LUNG_DOSE_CHER),
+            LUNG_DOSE_CHER)
 
 
 if __name__ == "__main__":
